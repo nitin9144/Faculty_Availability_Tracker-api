@@ -4,3 +4,5 @@ langgraph
 python-dotenv
 fastmcp
 fastapi
+langchain_mcp_adapters
+uvicorn[standard]
