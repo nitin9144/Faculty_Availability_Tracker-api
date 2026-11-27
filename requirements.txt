@@ -1,8 +1,8 @@
-langchain[mcp]>=1.4.0
+langchain>=1.4.0
 langchain-groq
 langgraph
 python-dotenv
-fastmcp
 fastapi
 langchain_mcp_adapters
 uvicorn[standard]
+mcp<2
