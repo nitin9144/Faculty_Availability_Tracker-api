@@ -1,0 +1,5 @@
+langchain[mcp]>=1.4.0
+langchain-groq
+langgraph
+python-dotenv
+fastmcp
