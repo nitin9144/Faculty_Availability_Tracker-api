@@ -5,7 +5,12 @@ from typing import Annotated, TypedDict
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    message_chunk_to_message,
+)
 from langchain_groq import ChatGroq
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.memory import InMemorySaver
@@ -72,13 +77,19 @@ class ChatState(TypedDict):
 
 
 def create_chat_node(model):
-    def chat_node(state: ChatState) -> dict[str, list[BaseMessage]]:
+    async def chat_node(state: ChatState) -> dict[str, list[BaseMessage]]:
         now = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%A, %d %B %Y, %I:%M %p")
         system_message = SystemMessage(
             content=f"{SYSTEM_PROMPT}\n\nCurrent date and time (IST): {now}"
         )
-        response = model.invoke([system_message, *state["messages"]])
-        return {"messages": [response]}
+        response_chunk = None
+        async for chunk in model.astream([system_message, *state["messages"]]):
+            response_chunk = chunk if response_chunk is None else response_chunk + chunk
+
+        if response_chunk is None:
+            raise RuntimeError("The chat model returned no response.")
+
+        return {"messages": [message_chunk_to_message(response_chunk)]}
 
     return chat_node
 

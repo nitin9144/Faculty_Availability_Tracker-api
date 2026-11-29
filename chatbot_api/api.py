@@ -3,6 +3,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as URLRequest, urlopen
 from uuid import UUID
@@ -11,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
+from starlette.responses import StreamingResponse
 
 from chatbot_api.backend import create_chatbot
 
@@ -51,17 +53,13 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
 
 
-class ChatResponse(BaseModel):
-    reply: str
-
-
 @app.get("/")
 async def read_root() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/chat", response_model=ChatResponse)
-async def chat_endpoint(chat_request: ChatRequest, request: Request) -> ChatResponse:
+@app.post("/chat")
+async def chat_endpoint(chat_request: ChatRequest, request: Request) -> StreamingResponse:
     config = {"configurable": {"thread_id": str(chat_request.session_id)}}
     authorization = request.headers.get("authorization", "")
     scheme, separator, access_token = authorization.partition(" ")
@@ -131,7 +129,6 @@ async def chat_endpoint(chat_request: ChatRequest, request: Request) -> ChatResp
             ):
                 graph_messages.append(HumanMessage(content=chat_request.message))
 
-        response = await chatbot.ainvoke({"messages": graph_messages}, config=config)
     except HTTPException:
         raise
     except Exception as exc:
@@ -141,11 +138,67 @@ async def chat_endpoint(chat_request: ChatRequest, request: Request) -> ChatResp
             detail="The chatbot is temporarily unavailable.",
         ) from exc
 
-    reply = response["messages"][-1].content
-    if not isinstance(reply, str):
-        raise HTTPException(
-            status_code=502,
-            detail="The chatbot returned an unsupported response format.",
-        )
+    def sse_event(event_type: str, payload: dict[str, str]) -> str:
+        return f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
 
-    return ChatResponse(reply=reply)
+    def message_text(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                block if isinstance(block, str) else block["text"]
+                for block in content
+                if isinstance(block, str)
+                or isinstance(block, dict) and isinstance(block.get("text"), str)
+            )
+        return ""
+
+    async def stream_chat() -> Any:
+        final_reply = ""
+        try:
+            async for event in chatbot.astream_events(
+                {"messages": graph_messages},
+                config=config,
+                version="v2",
+            ):
+                event_name = event.get("event")
+                metadata = event.get("metadata", {})
+
+                if event_name == "on_chain_start":
+                    node = metadata.get("langgraph_node")
+                    if node == "chat_node":
+                        yield sse_event("status", {"message": "Thinking..."})
+                    elif node == "tools":
+                        yield sse_event("status", {"message": "Searching faculty data..."})
+                elif event_name == "on_tool_start":
+                    tool_name = event.get("name", "faculty data").replace("_", " ")
+                    yield sse_event("status", {"message": f"Querying {tool_name}..."})
+                elif event_name == "on_chat_model_stream":
+                    chunk = event.get("data", {}).get("chunk")
+                    content = message_text(getattr(chunk, "content", ""))
+                    if content:
+                        yield sse_event("token", {"content": content})
+                elif event_name == "on_chain_end" and metadata.get("langgraph_node") == "chat_node":
+                    output = event.get("data", {}).get("output", {})
+                    output_messages = output.get("messages", []) if isinstance(output, dict) else []
+                    if output_messages:
+                        final_reply = message_text(getattr(output_messages[-1], "content", ""))
+
+            if not final_reply:
+                raise RuntimeError("The chatbot returned an unsupported response format.")
+            yield sse_event("done", {"reply": final_reply})
+        except Exception:
+            logger.exception("Chatbot stream failed")
+            yield sse_event(
+                "error",
+                {"detail": "The chatbot is temporarily unavailable."},
+            )
+
+    return StreamingResponse(
+        stream_chat(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
