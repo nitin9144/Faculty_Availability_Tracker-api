@@ -8,10 +8,11 @@ from dotenv import load_dotenv
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
- 
+
 load_dotenv()
 
 SUPABASE_MCP_URL = (
@@ -103,7 +104,7 @@ async def create_chatbot():
     graph.add_edge(START, "chat_node")
     graph.add_conditional_edges("chat_node", tools_condition)
     graph.add_edge("tools", "chat_node")
-    return graph.compile()
+    return graph.compile(checkpointer=InMemorySaver())
 
 
 async def main() -> None:
